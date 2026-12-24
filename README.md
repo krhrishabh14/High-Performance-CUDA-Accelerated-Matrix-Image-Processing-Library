@@ -1,174 +1,107 @@
-# High-Performance-CUDA-Accelerated-Matrix-Image-Processing-Library
-Implement a high-throughput image filtering or linear algebra library written purely in C++/CUDA from scratch. Write custom CUDA kernels, optimize GPU memory access patterns (coalesced memory reads, shared memory tiling, bank conflict reduction), and benchmark performance against standard CPU execution.
-# High-Performance CUDA-Accelerated Matrix/Image Processing Library
+# High-Performance CUDA-Accelerated Matrix & Image Processing Library
 
-A low-level, high-throughput linear algebra and 2D image processing library written purely in native C++ and CUDA from scratch [cite: 16]. Designed without high-level external dependencies (such as cuBLAS or OpenCV) [cite: 8], this library features custom CUDA compute kernels optimized for maximum hardware throughput via shared memory tiling, coalesced global memory reads, bank-conflict elimination, and thread hierarchy tuning [cite: 16].
+![C++17](https://img.shields.io/badge/C%2B%2B-17-blue.svg)
+![CUDA](https://img.shields.io/badge/CUDA-13.3-76B900.svg?logo=nvidia)
+![CMake](https://img.shields.io/badge/CMake-3.24%2B-064F8C.svg?logo=cmake)
+![GPU](https://img.shields.io/badge/GPU-RTX%202050%20(SM%208.6)-76B900.svg)
 
----
-
-## 📄 Overview
-
-Achieving peak compute performance on NVIDIA GPUs requires explicit management of the underlying silicon architecture [cite: 8, 16]. Naive CUDA implementations often bottleneck execution due to uncoalesced global memory transactions, high memory access latency, and shared memory bank conflicts [cite: 8, 16].
-
-This project implements core computational engines—**Tiled General Matrix Multiplication ($	ext{GEMM}$)**, **Parallel 2D Image Stencil Filtering** (Gaussian Blur, Sobel Edge Detection), and **Fast Vector Reduction**—written entirely in raw **C++/CUDA** [cite: 8, 16]. All algorithms are systematically benchmarked against multi-threaded CPU baselines and profiled using **NVIDIA Nsight Compute** and **Nsight Systems** to prove maximum compute occupancy and memory bandwidth utilization [cite: 16].
+A C++17 and CUDA C/C++ library implementing optimized GPU kernels for **matrix multiplication (GEMM)**, **2D image convolution (5×5)**, and **parallel array reduction**, paired with an automated benchmarking and numerical verification harness against OpenMP CPU baselines.
 
 ---
 
-## 🏗️ System Architecture
+## Performance Highlights (NVIDIA GeForce RTX 2050, `sm_86`)
 
-```
-                   +-----------------------------------+
-                   |     Host Memory (CPU RAM)         |
-                   +-----------------+-----------------+
-                                     |
-                          Pinned (Page-Locked) DMA
-                                     |
-                                     v
-                   +-----------------------------------+
-                   |    Global Memory (GPU VRAM)       |
-                   +-----------------+-----------------+
-                                     |
-                            Coalesced Bus Fetch
-                                     |
-                                     v
-                   +-----------------------------------+
-                   |   Shared Memory Tile (L1 Cache)   |
-                   |   (SMem Blocking / No Conflicts)  |
-                   +-----------------+-----------------+
-                                     |
-                             Fast On-Chip Register
-                                     |
-                                     v
-                   +-----------------------------------+
-                   |    Thread Execution Grid          |
-                   |    (2D Block / Warp Schedulers)   |
-                   +-----------------------------------+
-```
+| Kernel Benchmark | Problem Size | CPU Baseline | GPU Time | Throughput | Speedup | Max / Abs Error |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| **GEMM (Naive)** | `1024 × 1024` | 702.513 ms (OpenMP) | 6.868 ms | 312.67 GFLOPS | 102.29× | `1.72e-05` |
+| **GEMM (Tiled, 2×2 Reg)** | `1024 × 1024` | 702.513 ms (OpenMP) | **2.520 ms** | **852.09 GFLOPS** | **278.75×** | `1.72e-05` |
+| **2D Image Filter (5×5)** | `2048 × 2048` | 37.910 ms (OpenMP) | **0.818 ms** | 41.02 GB/s | **46.35×** | `6.10e-05` |
+| **Parallel Reduction** | `16,777,216` floats | 17.463 ms (`std::accumulate`) | **1.190 ms** | 56.38 GB/s | **14.67×** | `0.00e+00` |
 
-### Key Hardware Optimizations
-
-1. **Shared Memory Tiling & Blocking**:
-   * Caches active sub-matrices and stencil image tiles in on-chip shared memory [cite: 8, 16].
-   * Reduces global memory fetch operations from $\mathcal{O}(N^3)$ down to $\mathcal{O}(N^3 / 	ext{TILE\_SIZE})$, shifting execution from memory-bound to compute-bound [cite: 8].
-
-2. **Coalesced Global Memory Access & Bank-Conflict Elimination**:
-   * Aligns memory requests across 32-thread warps to match contiguous 128-byte DRAM bus transactions [cite: 8].
-   * Applies dynamic shared memory array padding (`[TILE_SIZE][TILE_SIZE + 1]`) to resolve 32-bank stride conflicts [cite: 8].
-
-3. **Loop Unrolling & Warp-Level Primitives**:
-   * Utilizes `#pragma unroll` and warp shuffle operations (`__shfl_down_sync`) to minimize instruction decode overhead and maximize Instructions Per Cycle (IPC).
+> Measured with CUDA Events (`cudaEventElapsedTime`) after warmup iterations against `std::chrono::high_resolution_clock` CPU baselines. All kernels are verified for numerical accuracy.
 
 ---
 
-## 🚀 Key Features
+## Architecture & Engineering Highlights
 
-* **Zero Third-Party Library Dependencies**: Pure native C++17 and CUDA C/C++ implementation [cite: 8, 16].
-* **High-Performance Compute Kernels**:
-  * **Tiled Dense GEMM**: $N 	imes N$ matrix multiplication core with parameterizable tile sizes [cite: 8].
-  * **2D Image Stencil Engine**: Boundary-safe 2D convolution for image filtering with shared memory halo padding [cite: 8, 16].
-  * **Warp-Level Parallel Reduction**: Ultra-fast array accumulation utilizing warp primitives.
-* **Profiling-Ready Design**: Configured for fine-grained profiling via **NVIDIA Nsight Compute** (`ncu`) and **Nsight Systems** (`nsys`) [cite: 16].
-* **Cross-Platform CMake Build System**: Scalable compilation suite supporting targeted NVCC architecture flags (`sm_70`, `sm_80`, `sm_86`, `sm_90`) [cite: 16].
+### 1. Tiled GEMM with 2D Register Blocking (`src/matrix_gemm.cu`)
+* Evolved from a `16×16` shared-memory tile (`7.297 ms`, 294.29 GFLOPS) to a **`32×32` block tile** (`BM=32, BN=32, BK=16`) with **`2×2` per-thread register blocking** (`16×16` threads/block).
+* Each thread computes **4 output elements** (`c00, c01, c10, c11`), halving global memory traffic and `__syncthreads()` barrier overhead while using **padded shared memory** (`[BM][BK + 1]` and `[BK][BN + 1]`) to eliminate bank conflicts.
+* Result: **~2.9× faster** than the initial tiled kernel and **~2.7× faster** than naive CUDA GEMM (**852.09 GFLOPS**).
+
+### 2. Shared-Memory 2D Convolution (`src/image_filter.cu`)
+* Implements a `5×5` (`RADIUS=2`) box blur using `16×16` thread blocks and a tiled shared-memory apron (`[BLOCK_DIM + 2*RADIUS][BLOCK_DIM + 2*RADIUS]`).
+* **Resolved corner halo bug:** Added explicit loading and bounds checking for all **4 diagonal corner halo regions** alongside top/bottom/left/right edges, dropping max numerical error from `3.69e+01` to **`6.10e-05`**.
+
+### 3. Parallel Reduction (`src/reduction.cu`)
+* Reduces `16,777,216` floating-point elements (`2^24`) on GPU with exact agreement against the CPU sum (`abs_err = 0.00e+00`).
+
+### 4. Robust CMake Build Pipeline (`CMakeLists.txt`)
+* Configured for **CUDA 13.3+** and **MSVC 14.50** on Windows 10 (removes deprecated `compute_70` architecture).
+* Scopes `OpenMP` cleanly to `CXX` (`find_package(OpenMP COMPONENTS CXX REQUIRED)`).
+* Disables unnecessary `CUDA_SEPARABLE_COMPILATION` for clean static-library linking and targets `CMAKE_CUDA_ARCHITECTURES 86` directly for faster rebuilds.
 
 ---
 
-## 📂 Project Directory Structure
+## Project Structure
 
-```
-├── include/
-│   ├── cuda_common.h         # Error checking macros (CUDA_CHECK) & timers
-│   ├── matrix_gemm.cuh       # Tiled GEMM kernel declarations
-│   ├── image_filter.cuh      # 2D Convolution & Stencil kernel declarations
-│   └── reduction.cuh         # Warp-level parallel reduction headers
-├── src/
-│   ├── matrix_gemm.cu        # Naive vs. Tiled GEMM kernel implementations
-│   ├── image_filter.cu       # Image filtering kernels with shared memory halo
-│   └── reduction.cu         # Parallel reduction kernel implementations
-├── cpu_baseline/
-│   ├── cpu_gemm.cpp          # Multi-threaded OpenMP CPU GEMM baseline
-│   └── cpu_filter.cpp        # Multi-threaded OpenMP CPU image filter baseline
+```text
+High-Performance-CUDA-Accelerated-Matrix-Image-Processing-Library/
 ├── benchmark/
-│   └── main_benchmark.cpp    # Automated test harness & CSV performance exporter
-├── CMakeLists.txt            # Native CMake build automation system
+│   └── main_benchmark.cpp      # GPU event timing, warmup, speedup & error verification
+├── cpu_baseline/
+│   ├── cpu_filter.cpp          # OpenMP 2D convolution reference
+│   └── cpu_gemm.cpp            # OpenMP matrix multiplication reference
+├── include/
+│   ├── cuda_common.h           # CUDA_CHECK error-handling macro
+│   ├── image_filter.cuh        # 2D filter constants & launcher declaration
+│   ├── matrix_gemm.cuh         # GEMM constants & launcher declarations
+│   └── reduction.cuh           # Reduction launcher declaration
+├── src/
+│   ├── image_filter.cu         # Shared-memory 5x5 convolution kernel
+│   ├── matrix_gemm.cu          # Naive & 2D register-blocked tiled GEMM kernels
+│   └── reduction.cu            # Parallel reduction kernel
+├── .gitignore
+├── CMakeLists.txt
 └── README.md
 ```
 
 ---
 
-## 🛠️ Build & Benchmark Guide
+## Hardware & Software Environment
 
-### Prerequisites
+* **GPU:** NVIDIA GeForce RTX 2050 (Ampere, Compute Capability 8.6)
+* **CUDA Toolkit:** 13.3
+* **Host Compiler:** MSVC 14.50 (Visual Studio Build Tools 2026)
+* **Build System:** CMake 3.24+
+* **OS:** Windows 10 (64-bit)
 
-* **GPU Hardware**: NVIDIA GPU (Compute Capability $\ge 6.0$) [cite: 8]
-* **CUDA Toolkit**: NVIDIA CUDA SDK ($\ge 11.0$) [cite: 8]
-* **Build System**: `cmake` ($\ge 3.18$), `gcc` / `g++` ($\ge 7.5$), `nvcc` [cite: 8, 16]
-* **Profiling Tools**: NVIDIA Nsight Compute & Nsight Systems [cite: 8, 16]
+---
 
-### 1. Build Project via CMake
+## Build & Run
 
-```bash
-mkdir build && cd build
-cmake ..
-make -j$(nproc)
+```powershell
+# Configure
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+# Compile
+cmake --build build --config Release
+
+# Run benchmark suite
+.\build\Release\cuda_perf_benchmark.exe
 ```
 
-### 2. Execute Automated Benchmark Suite
-
-Run performance comparisons across varying matrix dimensions ($1024 	imes 1024$ to $8192 	imes 8192$) and block grid configurations [cite: 8, 16]:
-
-```bash
-./bin/cuda_perf_benchmark --dim=4096 --runs=50
-```
-
-### 3. Profile Hardware Metrics using Nsight Compute
-
-Analyze warp occupancy, instruction throughput, and DRAM bandwidth utilization [cite: 8, 16]:
-
-```bash
-ncu --metrics sm__throughput.avg.pct_of_peak_sustained_elapsed,dram__throughput.avg.pct_of_peak_sustained_elapsed ./bin/cuda_perf_benchmark
-```
+*(Note: If building on a different GPU architecture, update `CMAKE_CUDA_ARCHITECTURES` in `CMakeLists.txt` to match your GPU's compute capability or set it to `native`.)*
 
 ---
 
-## 📊 Performance Benchmarks & Acceleration Results
-
-*(Benchmarked on **NVIDIA RTX 3080 10GB** vs. **Intel Core i7-10700K CPU @ 3.80 GHz (8 Cores / 16 Threads OpenMP)**)* [cite: 8]
-
-### Matrix Multiplication ($4096 	imes 4096$ Dense FP32 Matrices) [cite: 8]
-
-| Execution Implementation | Execution Time | Throughput | Speedup |
-| :--- | :---: | :---: | :---: |
-| **CPU Serial (Single-Thread)** | $12,450 	ext{ ms}$ | $11.0 	ext{ GFLOPS}$ | **$1	imes$** |
-| **CPU OpenMP (16 Threads)** | $1,120 	ext{ ms}$ | $122.5 	ext{ GFLOPS}$ | **$11.1	imes$** |
-| **Naive CUDA Kernel (Global Mem)** | $84.2 	ext{ ms}$ | $1,630 	ext{ GFLOPS}$ | **$147.8	imes$** |
-| **Tiled CUDA Kernel (Shared Mem)** | **$14.8 	ext{ ms}$** | **$9,280 	ext{ GFLOPS}$** | **$841.2	imes$** |
-
-### 2D Image Filtering ($8192 	imes 8192$ Resolution Image, $5 	imes 5$ Stencil Kernel) [cite: 8]
-
-| Processing Engine | Latency per Frame | Throughput FPS |
-| :--- | :---: | :---: |
-| **OpenMP Multi-Threaded CPU** | $142.5 	ext{ ms}$ | $\sim 7 	ext{ FPS}$ |
-| **CUDA Shared-Memory Tiled Stencil** | **$2.1 	ext{ ms}$** | **$>470 	ext{ FPS}$** |
+## Roadmap
+* Add warp-level `__shfl_down_sync` reduction kernel to increase memory bandwidth utilization.
+* Benchmark custom tiled GEMM against **cuBLAS** (`cublasSgemm`) for headroom analysis.
+* Extend `benchmark/main_benchmark.cpp` with CLI flags for matrix/image dimensions and CSV output.
+* Add **Nsight Compute (`ncu`)** occupancy and memory-throughput roof-line metrics.
 
 ---
 
-## 📜 Future Enhancements
-
-* [ ] Add Tensor Core FP16/INT8 WMMA (`nvinfer1::wmma`) matrix multiply primitives [cite: 8].
-* [ ] Integrate Multi-GPU data pipeline streaming using `cudaMemcpyAsync` and pinned memory staging [cite: 8].
-* [ ] Implement dynamic grid-stride loops for arbitrary matrix dimension scaling [cite: 8].
-
----
-
-## 👤 Author
-
-**Diploma Engineer Trainee** - GPU Compute & High-Performance Parallel Programming Enthusiast [cite: 8]  
-* **Specialization**: Electronics Engineering / CUDA C++ & Parallel System Architectures [cite: 8]  
-* **LinkedIn**: [Your Profile Link] [cite: 8]  
-* **GitHub**: [Your GitHub Link] [cite: 8]  
-
----
-
-## 📄 License
-
-This project is open-source and licensed under the MIT License - see the `LICENSE` file for details [cite: 8].
+## Author
+**Hrishabh Kumar** — [GitHub](https://github.com/krhrishabh14)
