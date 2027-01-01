@@ -97,7 +97,3 @@ cmake --build build --config Release
 
 * **GitHub:** [@krhrishabh14](https://github.com/krhrishabh14)
 * **LinkedIn:** linkedin.com/in/hrishabh-kumar-01b941282
-
-```
-
-```
